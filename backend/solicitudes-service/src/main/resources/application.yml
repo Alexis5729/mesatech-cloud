@@ -1,14 +1,16 @@
 server:
-  # Puerto acordado para solicitudes-service.
   port: ${SOLICITUDES_PORT:8081}
 
 spring:
   application:
     name: solicitudes-service
+
+  # PostgreSQL - EP2
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/mesatech}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:}
+
   jpa:
     open-in-view: false
     hibernate:
@@ -18,6 +20,7 @@ spring:
         jdbc:
           time_zone: UTC
 
+  # RabbitMQ - Se conserva de EP2
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}
@@ -28,6 +31,40 @@ spring:
       simple:
         acknowledge-mode: auto
 
+  # Apache Kafka - EP3
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+
+    listener:
+      concurrency: ${KAFKA_CONCURRENCY:3}
+      ack-mode: record
+
 app:
+  # RabbitMQ EP2
   rabbitmq:
     queue: ${RABBITMQ_QUEUE:solicitudes.catalogo.queue}
+
+  # Kafka EP3
+  kafka:
+    topics:
+      solicitudes-creadas: ${KAFKA_TOPIC_SOLICITUDES_CREADAS:solicitudes.creadas.v1}
+      solicitudes-estados: ${KAFKA_TOPIC_SOLICITUDES_ESTADOS:solicitudes.estados.v1}
+      eventos-invalidos: ${KAFKA_TOPIC_EVENTOS_INVALIDOS:mesatech.eventos.invalidos.v1}
+
+    groups:
+      solicitudes-creadas: ${KAFKA_GROUP_SOLICITUDES_CREADAS:mesatech-creacion-group}
+      solicitudes-estados: ${KAFKA_GROUP_SOLICITUDES_ESTADOS:mesatech-estados-group}
+
+    reglas:
+      nivel-atencion-preferente: ${KAFKA_NIVEL_ATENCION_PREFERENTE:3}
