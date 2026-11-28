@@ -9,3 +9,8 @@ spring:
     hibernate:
       ddl-auto: create-drop
     open-in-view: false
+# Los tests del CRUD no dependen de un broker externo.
+app:
+  kafka:
+    producer:
+      enabled: false

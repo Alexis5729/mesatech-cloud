@@ -26,6 +26,11 @@ public class GlobalExceptionHandler {
         return crearRespuesta(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(CatalogoNoDisponibleException.class)
+    public ResponseEntity<ErrorResponse> manejarCatalogoNoDisponible(CatalogoNoDisponibleException ex) {
+        return crearRespuesta(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     @ExceptionHandler(SolicitudInvalidaException.class)
     public ResponseEntity<ErrorResponse> manejarSolicitudInvalida(SolicitudInvalidaException ex) {
         return crearRespuesta(HttpStatus.BAD_REQUEST, ex.getMessage());

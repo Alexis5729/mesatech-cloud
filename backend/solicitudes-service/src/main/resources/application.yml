@@ -50,6 +50,11 @@ spring:
       concurrency: ${KAFKA_CONCURRENCY:3}
       ack-mode: record
 
+services:
+  # Direccion de Catalogo en la red. En AWS definir CATALOGO_BASE_URL.
+  catalogo:
+    base-url: ${CATALOGO_BASE_URL:http://localhost:8082}
+
 app:
   # RabbitMQ EP2
   rabbitmq:
@@ -60,11 +65,13 @@ app:
     topics:
       solicitudes-creadas: ${KAFKA_TOPIC_SOLICITUDES_CREADAS:solicitudes.creadas.v1}
       solicitudes-estados: ${KAFKA_TOPIC_SOLICITUDES_ESTADOS:solicitudes.estados.v1}
+      prioridades-nombres: ${KAFKA_TOPIC_PRIORIDADES_NOMBRES:prioridades.nombres.v1}
       eventos-invalidos: ${KAFKA_TOPIC_EVENTOS_INVALIDOS:mesatech.eventos.invalidos.v1}
 
     groups:
       solicitudes-creadas: ${KAFKA_GROUP_SOLICITUDES_CREADAS:mesatech-creacion-group}
       solicitudes-estados: ${KAFKA_GROUP_SOLICITUDES_ESTADOS:mesatech-estados-group}
+      prioridades-nombres: ${KAFKA_GROUP_PRIORIDADES_NOMBRES:mesatech-prioridades-group}
 
     reglas:
       nivel-atencion-preferente: ${KAFKA_NIVEL_ATENCION_PREFERENTE:3}

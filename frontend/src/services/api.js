@@ -8,7 +8,10 @@ import {
 // URL DEL BFF
 // =====================================================
 
-const API_URL = import.meta.env.VITE_API_URL;
+const API_URL = (
+  import.meta.env.VITE_API_URL ||
+  "https://0qxt9q7anj.execute-api.us-east-1.amazonaws.com"
+).replace(/\/$/, "");
 
 // =====================================================
 // OBTENER ACCESS TOKEN
