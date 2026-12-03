@@ -8,6 +8,14 @@ import cl.mesatech.catalogo.entity.Categoria;
 import cl.mesatech.catalogo.entity.Prioridad;
 import cl.mesatech.catalogo.exception.ElementoDuplicadoException;
 import cl.mesatech.catalogo.exception.ElementoNoEncontradoException;
+import cl.mesatech.catalogo.kafka.PrioridadNombreCambiadoEvent;
+import cl.mesatech.catalogo.kafka.PrioridadNombreCambiadoProducer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.time.Instant;
+import java.util.UUID;
 import cl.mesatech.catalogo.repository.CategoriaRepository;
 import cl.mesatech.catalogo.repository.PrioridadRepository;
 import org.springframework.data.domain.Sort;
@@ -21,12 +29,17 @@ import java.util.List;
 @Transactional(readOnly = true)
 public class CatalogoService {
 
+    private static final Logger log = LoggerFactory.getLogger(CatalogoService.class);
     private final CategoriaRepository categoriaRepository;
     private final PrioridadRepository prioridadRepository;
+    private final PrioridadNombreCambiadoProducer prioridadProducer;
 
-    public CatalogoService(CategoriaRepository categoriaRepository, PrioridadRepository prioridadRepository) {
+    public CatalogoService(CategoriaRepository categoriaRepository,
+                           PrioridadRepository prioridadRepository,
+                           PrioridadNombreCambiadoProducer prioridadProducer) {
         this.categoriaRepository = categoriaRepository;
         this.prioridadRepository = prioridadRepository;
+        this.prioridadProducer = prioridadProducer;
     }
 
     public List<CategoriaResponse> listarCategorias() {
@@ -78,11 +91,35 @@ public class CatalogoService {
     @Transactional
     public PrioridadResponse modificarPrioridad(Long id, PrioridadRequest request) {
         Prioridad prioridad = buscarPrioridad(id);
+        String nombreAnterior = prioridad.getNombre();
         String nombre = request.nombre().trim();
         validarPrioridadDisponible(nombre, request.nivel(), id);
 
         prioridad.actualizar(nombre, request.nivel());
-        return convertirPrioridad(prioridadRepository.save(prioridad));
+        Prioridad guardada = prioridadRepository.saveAndFlush(prioridad);
+
+        // Cambio REAL de texto (incluye diferencias solo de formato).
+        // El consumidor determina si requiere revision humana o fue una correccion cosmetica.
+        if (!nombreAnterior.equals(nombre)) {
+            var evento = new PrioridadNombreCambiadoEvent(
+                    UUID.randomUUID(), "prioridad.nombre.cambiado", Instant.now(),
+                    guardada.getId(), nombreAnterior, nombre);
+            if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+                throw new IllegalStateException("No existe transaccion para publicar el evento de prioridad");
+            }
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        prioridadProducer.publicar(evento);
+                    } catch (RuntimeException ex) {
+                        log.error("KAFKA_PUBLICACION_INMEDIATA_FALLIDA eventId={} prioridadId={}",
+                                evento.eventId(), evento.prioridadId(), ex);
+                    }
+                }
+            });
+        }
+        return convertirPrioridad(guardada);
     }
 
     @Transactional

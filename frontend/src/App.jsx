@@ -5,7 +5,8 @@ import {
   Navigate,
 } from "react-router-dom";
 
-import { useIsAuthenticated } from "@azure/msal-react";
+import { useIsAuthenticated, useMsal } from "@azure/msal-react";
+import { InteractionStatus } from "@azure/msal-browser";
 
 import Login from "./pages/login";
 import Home from "./pages/Home";
@@ -19,7 +20,12 @@ import Catalogo from "./pages/Catalogo";
 // ==========================================
 
 function ProtectedRoute({ children }) {
+  const { inProgress } = useMsal();
   const isAuthenticated = useIsAuthenticated();
+
+  if (inProgress !== InteractionStatus.None) {
+    return <div role="status">Verificando sesión...</div>;
+  }
 
   if (!isAuthenticated) {
     return <Navigate to="/" replace />;

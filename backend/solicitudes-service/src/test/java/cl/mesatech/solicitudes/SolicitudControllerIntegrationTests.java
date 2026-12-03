@@ -1,6 +1,13 @@
 package cl.mesatech.solicitudes;
 
+import cl.mesatech.solicitudes.client.PrioridadCatalogoClient;
+import cl.mesatech.solicitudes.entity.CategoriaLocal;
 import cl.mesatech.solicitudes.entity.EstadoSolicitud;
+import cl.mesatech.solicitudes.kafka.producer.SolicitudCreadaProducer;
+import cl.mesatech.solicitudes.kafka.producer.SolicitudEstadoCambiadoProducer;
+import cl.mesatech.solicitudes.kafka.dto.SolicitudEstadoCambiadoEvent;
+import cl.mesatech.solicitudes.repository.CategoriaLocalRepository;
+import cl.mesatech.solicitudes.repository.HistorialEstadoSolicitudRepository;
 import cl.mesatech.solicitudes.repository.SolicitudRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,6 +16,17 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import org.mockito.ArgumentCaptor;
+import static org.mockito.Mockito.when;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.hasSize;
@@ -30,14 +48,35 @@ class SolicitudControllerIntegrationTests {
     @Autowired
     private SolicitudRepository solicitudRepository;
 
+    @Autowired
+    private CategoriaLocalRepository categoriaLocalRepository;
+
+    @MockitoBean
+    private PrioridadCatalogoClient prioridadCatalogoClient;
+
+    @MockitoBean
+    private SolicitudCreadaProducer solicitudCreadaProducer;
+
+    @MockitoBean
+    private SolicitudEstadoCambiadoProducer solicitudEstadoCambiadoProducer;
+
     @BeforeEach
     void limpiarBaseDePrueba() {
         solicitudRepository.deleteAll();
+        categoriaLocalRepository.deleteAll();
+        categoriaLocalRepository.saveAndFlush(new CategoriaLocal(
+                1L, "Hardware", UUID.randomUUID().toString(), Instant.now()));
+        when(prioridadCatalogoClient.obtenerNivel(anyLong())).thenReturn(2);
     }
 
     @Test
     void creaYVuelveAConsultarLaSolicitudPersistida() throws Exception {
         crearSolicitud("usuario-1", "No funciona el correo");
+
+        verify(solicitudCreadaProducer, times(1)).publicar(argThat(evento ->
+                "solicitud.creada".equals(evento.tipoEvento()) &&
+                evento.nivelPrioridad() == 2 &&
+                evento.solicitudId() > 0));
 
         mockMvc.perform(get("/v1/solicitudes"))
                 .andExpect(status().isOk())
@@ -69,6 +108,17 @@ class SolicitudControllerIntegrationTests {
         cambiarEstado(id, EstadoSolicitud.RESUELTA, 200);
         cambiarEstado(id, EstadoSolicitud.CERRADA, 200);
 
+        ArgumentCaptor<SolicitudEstadoCambiadoEvent> eventos =
+                ArgumentCaptor.forClass(SolicitudEstadoCambiadoEvent.class);
+        verify(solicitudEstadoCambiadoProducer, times(4)).publicar(eventos.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                java.util.List.of(EstadoSolicitud.ASIGNADA, EstadoSolicitud.EN_PROCESO,
+                        EstadoSolicitud.RESUELTA, EstadoSolicitud.CERRADA),
+                eventos.getAllValues().stream().map(SolicitudEstadoCambiadoEvent::estadoNuevo).toList());
+        org.junit.jupiter.api.Assertions.assertTrue(eventos.getAllValues().stream()
+                .allMatch(e -> e.solicitudId().equals(id) &&
+                        e.tipoEvento().equals("solicitud.estado.cambiado")));
+
         mockMvc.perform(get("/v1/solicitudes"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].estado").value("CERRADA"));
@@ -79,6 +129,7 @@ class SolicitudControllerIntegrationTests {
         Long id = crearSolicitud("usuario-1", "Intento de transición inválida");
 
         cambiarEstado(id, EstadoSolicitud.RESUELTA, 409);
+        org.mockito.Mockito.verifyNoInteractions(solicitudEstadoCambiadoProducer);
 
         mockMvc.perform(get("/v1/solicitudes"))
                 .andExpect(status().isOk())

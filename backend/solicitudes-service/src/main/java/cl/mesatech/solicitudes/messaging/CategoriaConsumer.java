@@ -4,9 +4,11 @@ import cl.mesatech.solicitudes.entity.CategoriaLocal;
 import cl.mesatech.solicitudes.repository.CategoriaLocalRepository;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
+import org.springframework.context.annotation.Profile;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@Profile("!test")
 public class CategoriaConsumer {
 
     private final CategoriaLocalRepository categoriaRepository;
@@ -15,7 +17,7 @@ public class CategoriaConsumer {
         this.categoriaRepository = categoriaRepository;
     }
 
-    @RabbitListener(queues = "${app.rabbitmq.queue}")
+    @RabbitListener(queues = "${app.rabbitmq.queue}", autoStartup = "${spring.rabbitmq.listener.simple.auto-startup:true}")
     @Transactional
     public void consumir(CategoriaCreadaEvent evento) {
 

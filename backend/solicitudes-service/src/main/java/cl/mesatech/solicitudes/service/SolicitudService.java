@@ -1,5 +1,10 @@
 package cl.mesatech.solicitudes.service;
 
+import cl.mesatech.solicitudes.client.PrioridadCatalogoClient;
+import cl.mesatech.solicitudes.kafka.dto.SolicitudCreadaEvent;
+import cl.mesatech.solicitudes.kafka.dto.SolicitudEstadoCambiadoEvent;
+import cl.mesatech.solicitudes.kafka.producer.SolicitudEstadoCambiadoProducer;
+import cl.mesatech.solicitudes.kafka.producer.SolicitudCreadaProducer;
 import cl.mesatech.solicitudes.dto.ActualizarEstadoRequest;
 import cl.mesatech.solicitudes.dto.CrearSolicitudRequest;
 import cl.mesatech.solicitudes.dto.SolicitudResponse;
@@ -11,28 +16,45 @@ import cl.mesatech.solicitudes.exception.SolicitudNoEncontradaException;
 import cl.mesatech.solicitudes.exception.TransicionEstadoInvalidaException;
 import cl.mesatech.solicitudes.repository.CategoriaLocalRepository;
 import cl.mesatech.solicitudes.repository.SolicitudRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.UUID;
 
 // Contiene la lógica del negocio; el controlador solo recibe y devuelve datos HTTP.
 @Service
 @Transactional(readOnly = true)
 public class SolicitudService {
 
+    private static final Logger log = LoggerFactory.getLogger(SolicitudService.class);
+
     private final SolicitudRepository solicitudRepository;
     private final CategoriaLocalRepository categoriaLocalRepository;
+    private final PrioridadCatalogoClient prioridadCatalogoClient;
+    private final SolicitudCreadaProducer solicitudCreadaProducer;
+    private final SolicitudEstadoCambiadoProducer solicitudEstadoCambiadoProducer;
 
     public SolicitudService(
             SolicitudRepository solicitudRepository,
-            CategoriaLocalRepository categoriaLocalRepository) {
+            CategoriaLocalRepository categoriaLocalRepository,
+            PrioridadCatalogoClient prioridadCatalogoClient,
+            SolicitudCreadaProducer solicitudCreadaProducer,
+            SolicitudEstadoCambiadoProducer solicitudEstadoCambiadoProducer) {
         this.solicitudRepository = solicitudRepository;
         this.categoriaLocalRepository = categoriaLocalRepository;
+        this.prioridadCatalogoClient = prioridadCatalogoClient;
+        this.solicitudCreadaProducer = solicitudCreadaProducer;
+        this.solicitudEstadoCambiadoProducer = solicitudEstadoCambiadoProducer;
     }
 
     @Transactional
@@ -46,6 +68,10 @@ public class SolicitudService {
             );
         }
 
+        // Resolucion por API: nunca se consulta el RDS propietario de Catalogo.
+        // Si la prioridad no existe o Catalogo no responde, no creamos la solicitud.
+        int nivelPrioridad = prioridadCatalogoClient.obtenerNivel(request.prioridadId());
+
         Solicitud solicitud = new Solicitud(
                 request.titulo().trim(),
                 request.descripcion().trim(),
@@ -54,7 +80,37 @@ public class SolicitudService {
                 usuarioNormalizado
         );
 
-        return convertir(solicitudRepository.save(solicitud));
+        Solicitud guardada = solicitudRepository.saveAndFlush(solicitud);
+
+        SolicitudCreadaEvent evento = new SolicitudCreadaEvent(
+                UUID.randomUUID(),
+                "solicitud.creada",
+                Instant.now(),
+                guardada.getId(),
+                guardada.getCategoriaId(),
+                guardada.getPrioridadId(),
+                nivelPrioridad
+        );
+
+        // Esperar el COMMIT: el consumidor de Kafka no debe buscar una fila
+        // que todavia no es visible desde su propia transaccion.
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("No hay transaccion activa para publicar el evento");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    solicitudCreadaProducer.publicar(evento);
+                } catch (RuntimeException ex) {
+                    // La BD ya confirmo la transaccion. No ocultar el fallo en logs.
+                    log.error("KAFKA_PUBLICACION_INMEDIATA_FALLIDA eventId={} solicitudId={}",
+                            evento.eventId(), evento.solicitudId(), ex);
+                }
+            }
+        });
+
+        return convertir(guardada);
     }
 
     public List<SolicitudResponse> listarTodas() {
@@ -92,8 +148,29 @@ public class SolicitudService {
             throw new TransicionEstadoInvalidaException(solicitud.getEstado(), nuevoEstado);
         }
 
+        EstadoSolicitud estadoAnterior = solicitud.getEstado();
         solicitud.cambiarEstado(nuevoEstado);
-        return convertir(solicitudRepository.save(solicitud));
+        Solicitud guardada = solicitudRepository.saveAndFlush(solicitud);
+
+        SolicitudEstadoCambiadoEvent evento = new SolicitudEstadoCambiadoEvent(
+                UUID.randomUUID(), "solicitud.estado.cambiado", Instant.now(),
+                guardada.getId(), estadoAnterior, nuevoEstado);
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("No hay transaccion activa para publicar cambio de estado");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    solicitudEstadoCambiadoProducer.publicar(evento);
+                } catch (RuntimeException ex) {
+                    log.error("KAFKA_PUBLICACION_INMEDIATA_FALLIDA eventId={} solicitudId={}",
+                            evento.eventId(), evento.solicitudId(), ex);
+                }
+            }
+        });
+        return convertir(guardada);
     }
 
     private String validarUsuario(String usuarioId) {
